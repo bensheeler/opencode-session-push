@@ -21,7 +21,12 @@ for (const [specifier, id] of [
     const { default: plugin } = await import(specifier)
     assert.equal(plugin.id, id)
     assert.equal(typeof plugin.setup, "function")
-    const cleanup = await plugin.setup({ options: {} })
+    const cleanup = await plugin.setup({
+      options: {},
+      rpc: { register: async () => ({ dispose: async () => {} }) },
+      event: { async *subscribe() {} },
+      keymap: { layer() {} },
+    })
     if (cleanup !== undefined) await cleanup()
     assert.equal(fetch.mock.callCount(), 0)
   })

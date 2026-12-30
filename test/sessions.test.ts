@@ -1,0 +1,164 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { setImmediate } from "node:timers/promises"
+import server from "../src/index.ts"
+import { createSessions } from "../src/sessions.ts"
+
+delete process.env.PUSHOVER_APP_TOKEN
+delete process.env.PUSHOVER_USER_KEY
+
+function store() {
+  const values = new Map<string, unknown>()
+  return {
+    values,
+    async get(key: string) { return values.get(key) },
+    async set(key: string, value: unknown) { values.set(key, value) },
+    async remove(key: string) { values.delete(key) },
+  }
+}
+
+async function host(storage = store()) {
+  let control: ((input: unknown) => Promise<unknown>) | undefined
+  let signal: AbortSignal | undefined
+  let emit!: (event: unknown) => void
+  let disposed = false
+  const location = { directory: "/fixture" }
+  const session = {
+    async get({ sessionID }: { sessionID: string }) {
+      return { id: sessionID, location, time: {} }
+    },
+  }
+  const cleanup = await server.setup({
+    options: {}, storage, location, session,
+    rpc: {
+      async register(definition: { id: string }, handlers: { control: typeof control }) {
+        assert.equal(definition.id, "opencode-session-push")
+        control = handlers.control
+        return { async dispose() { disposed = true } }
+      },
+    },
+    event: {
+      async *subscribe(options: { signal: AbortSignal, types: string[] }) {
+        signal = options.signal
+        while (!signal.aborted) {
+          const event = await new Promise<{ type: string }>((resolve) => {
+            emit = (value) => resolve(value as { type: string })
+            options.signal.addEventListener("abort", () => resolve({ type: "stop" }), { once: true })
+          })
+          if (options.types.includes(event.type)) yield event
+        }
+      },
+    },
+  } as unknown as Parameters<typeof server.setup>[0])
+  assert.ok(control, "register control RPC")
+  const call = control
+  return {
+    storage, session, call,
+    command: (action: string, sessionID = "ses_a") => call({ action, sessionID }),
+    async event(type: string) {
+      emit({ type, data: { sessionID: "ses_a" } })
+      await setImmediate()
+    },
+    async close() {
+      await cleanup!()
+      assert.ok(signal?.aborted && disposed)
+    },
+  }
+}
+
+const off = { state: "off", ready: false }
+const on = { state: "on", ready: false }
+const error = { state: "error", ready: false }
+
+test("off by default; commands persist per session without credentials or a connected UI", async () => {
+  const h = await host()
+  assert.deepEqual(await h.command("status"), off)
+  for (let i = 0; i < 2; i++) assert.deepEqual(await h.command("on"), on)
+  assert.deepEqual(await h.command("status", "ses_b"), off)
+  await h.event("session.updated")
+  await h.close()
+  const next = await host(h.storage)
+  assert.deepEqual(await next.command("status"), on)
+  for (let i = 0; i < 2; i++) assert.deepEqual(await next.command("off"), off)
+  assert.equal(h.storage.values.size, 0)
+  await next.close()
+})
+
+test("locationless archive and deletion forget only the affected session", async () => {
+  const h = await host()
+  await h.command("on", "ses_b")
+  for (const type of ["session.archived", "session.deleted"]) {
+    await h.command("on")
+    await h.event(type)
+    assert.deepEqual(await h.command("status"), off)
+    assert.deepEqual(await h.command("status", "ses_b"), on)
+  }
+  await h.close()
+})
+
+test("invalid, child, archived, mismatched and unknown sessions cannot change preferences", async () => {
+  const h = await host()
+  for (const input of [null, {}, { action: "on", sessionID: "" }, { action: "toggle", sessionID: "ses_a" },
+    { action: "on", sessionID: "ses_a", other: true }]) {
+    assert.deepEqual(await h.call(input), error)
+  }
+  const root = await h.session.get({ sessionID: "ses_a" })
+  h.session.get = async () => ({ ...root, parentID: "ses_b" })
+  assert.deepEqual(await h.command("on"), { state: "child", ready: false })
+  for (const patch of [{ time: { archived: 1 } }, { id: "ses_b" }, { location: { directory: "/other" } },
+    { location: undefined }]) {
+    h.session.get = async () => ({ ...root, ...patch } as typeof root)
+    assert.deepEqual(await h.command("on"), error)
+  }
+  assert.equal(h.storage.values.size, 0)
+  await h.close()
+})
+
+test("lookup and storage failures report safe errors and do not poison later commands", async () => {
+  const h = await host()
+  const fail = async () => { throw new Error("private") }
+  const get = h.session.get
+  h.session.get = fail
+  assert.deepEqual(await h.command("on"), error)
+  h.session.get = get
+  h.storage.set = fail
+  assert.deepEqual(await h.command("on"), error)
+  assert.deepEqual(await h.command("status"), off)
+  h.storage.get = h.storage.remove = fail
+  assert.deepEqual(await h.command("status"), error)
+  assert.deepEqual(await h.command("off"), error)
+  await h.close()
+})
+
+test("slow validation cannot resurrect an opt-in after a later disable", async () => {
+  const h = await host()
+  const get = h.session.get
+  let first = true
+  h.session.get = async (input) => {
+    if (first) {
+      first = false
+      await setImmediate()
+    }
+    return get(input)
+  }
+  await Promise.all([h.command("on"), h.command("off")])
+  assert.deepEqual(await h.command("status"), off)
+  await h.close()
+})
+
+test("manual and lifecycle disable cancel pending work for that ID", async () => {
+  const cancelled: string[] = []
+  const storage = store()
+  const sessions = createSessions({
+    storage,
+    location: { directory: "/fixture" },
+    session: { get: async ({ sessionID }: { sessionID: string }) =>
+      ({ id: sessionID, location: { directory: "/fixture" }, time: {} }) },
+  } as unknown as Parameters<typeof server.setup>[0], (id) => cancelled.push(id))
+  await sessions.control("ses_a", "on")
+  assert.equal(await sessions.enabled("ses_a"), true)
+  await sessions.control("ses_a", "off")
+  await sessions.disable("ses_b")
+  assert.deepEqual(cancelled, ["ses_a", "ses_b"])
+  assert.equal(await sessions.enabled("ses_a"), false)
+})
