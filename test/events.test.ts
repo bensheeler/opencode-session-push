@@ -98,6 +98,35 @@ test("same-directory workspaces: silence ambiguous failures and honor inbox owne
   assert.deepEqual(owner.sent, [{ title: "OpenCode", message: "Turn failed", priority: "1" }])
 })
 
+test("locationless requests respect foreign inbox and step ownership even with one subscription", async (t) => {
+  const h = await host(t)
+  await h.command("on")
+  const foreign = { ...location, workspaceID: "other" }
+  await h.event("session.inbox.delivered", { sessionID: child, inboxID: "in_a" }, foreign)
+  await h.event("permission.asked", ask)
+  await h.event("session.step.started", { sessionID: leaf, assistantMessageID: "msg_a" }, foreign)
+  await h.event("form.created", question)
+  await h.step()
+  await h.event("permission.asked", { ...ask, sessionID: root, id: "local" })
+  await h.tick(2000)
+  assert.deepEqual(h.sent.map(x => x.message), ["Permission required"])
+})
+
+test("terminal outcomes retire only permissions from the originating session", async (t) => {
+  const h = await host(t)
+  await h.command("on")
+  await h.event("permission.asked", ask)
+  await h.event("permission.asked", { ...ask, sessionID: root, id: "failed" })
+  await h.turn("failed")
+  await h.tick(2000)
+  assert.deepEqual(h.sent.map(x => x.message), ["Turn failed", "Permission required"])
+  await h.turn("started", child)
+  await h.event("permission.asked", { ...ask, id: "succeeded" })
+  await h.turn("succeeded", child)
+  await h.tick(2000)
+  assert.equal(h.sent.length, 2)
+})
+
 test("locationless outcomes: mid-turn enable, replay, missing start and failures before steps", async (t) => {
   const h = await host(t, { includeSessionTitle: false, events: { completed: "high", failed: "normal" } })
   await h.turn("started")

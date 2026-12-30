@@ -21,13 +21,30 @@ type Job = {
   timer?: ReturnType<typeof setTimeout>
 }
 
+// The RPC that clears a shared preference can run in a different workspace.
+// Only schedulers with pending work need to receive cancellation.
+const listeners = new Set<(sessionID: string) => void>()
+
 export function createNotifications(ctx: Plugin.Context, config: Config, provider: Provider) {
   const pending = new Set<Job>()
   const recent = new Set<string>()
-  const sessions = createSessions(ctx, cancel)
+  const sessions = createSessions(ctx, id => listeners.forEach(cancel => cancel(id)))
+  let nextWarning = 0
+
+  function warn(signal: AbortSignal) {
+    const now = Date.now()
+    if (signal.aborted || now < nextWarning) return
+    nextWarning = now + 60_000
+    console.warn("Session Push: notification delivery failed")
+  }
+
+  function finish(job: Job) {
+    pending.delete(job)
+    if (!pending.size) listeners.delete(cancel)
+  }
 
   function stop(job: Job) {
-    pending.delete(job)
+    finish(job)
     clearTimeout(job.timer)
     job.controller.abort()
   }
@@ -69,27 +86,33 @@ export function createNotifications(ctx: Plugin.Context, config: Config, provide
     const priority = config.events[kind]
     const key = JSON.stringify([kind, origin, id])
     if (!provider.ready || priority === "off" || recent.has(key) || pending.size >= 128) return
+    for (const job of pending) {
+      if (job.kind === kind && job.origin === origin && job.id === id) return
+    }
     recent.add(key)
     if (recent.size > 1024) recent.delete(recent.values().next().value!)
     const job: Job = { kind, origin, id, ancestry: new Set([origin]), cancelled: new Set(),
       controller: new AbortController() }
     pending.add(job)
+    listeners.add(cancel)
     const initial = resolve(job).then(info => {
       if (!info) stop(job)
       return info
     }, () => stop(job))
     const dispatch = async () => {
+      const { signal } = job.controller
       try {
         const first = await initial
         if (!first || !pending.has(job)) return
-        const root = kind === "failed" ? first : await resolve(job)
+        const root = kind === "failed" ? first : await resolve(job).catch(() => undefined)
         if (!root || root.id !== first.id || !pending.has(job)) return
         const title = config.includeSessionTitle && root.title ? `OpenCode · ${root.title}` : "OpenCode"
-        await provider.send({ title, message: bodies[kind], priority }, job.controller.signal)
+        const result = await provider.send({ title, message: bodies[kind], priority }, signal)
+        if (!result.ok && result.reason !== "cancelled") warn(signal)
       } catch {
-        // Lookup and transport errors are private and must not stop the subscription.
+        warn(signal)
       } finally {
-        pending.delete(job)
+        finish(job)
       }
     }
     if (kind === "failed") void dispatch()

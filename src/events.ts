@@ -67,12 +67,16 @@ export async function watch(ctx: Plugin.Context, push: ReturnType<typeof createN
         })
         continue
       }
-      case "permission.asked":
-        if (uniqueOwner(local)) push.schedule("permission", event.data.sessionID, event.data.id)
+      case "permission.asked": {
+        const { sessionID, id } = event.data
+        if (uniqueOwner(local ?? turns.get(sessionID)?.local)) push.schedule("permission", sessionID, id)
         continue
+      }
       case "form.created": {
         const { form } = event.data
-        if (uniqueOwner(local) && form.metadata?.kind === "question") push.schedule("question", form.sessionID, form.id)
+        if (form.metadata?.kind === "question" && uniqueOwner(local ?? turns.get(form.sessionID)?.local)) {
+          push.schedule("question", form.sessionID, form.id)
+        }
         continue
       }
       case "permission.replied":
@@ -107,6 +111,7 @@ export async function watch(ctx: Plugin.Context, push: ReturnType<typeof createN
       push.withdraw(sessionID)
       continue
     }
+    push.withdraw(sessionID, "permission")
     if (previous?.phase === "ended" || previous?.local === false || !uniqueOwner(local ?? previous?.local)) continue
     const id = event.id ?? String(seq)
     if (event.type === "session.execution.failed") {

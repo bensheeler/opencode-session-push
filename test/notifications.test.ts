@@ -7,7 +7,7 @@ import { createNotifications } from "../src/notifications.ts"
 import type { Provider } from "../src/providers/provider.ts"
 
 function fixture(t: TestContext) {
-  t.mock.timers.enable({ apis: ["setTimeout"] })
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
   const location = { directory: "/fixture" }
   const state = { enabled: true, archived: undefined as number | undefined, wait: Promise.resolve() }
   const ctx = {
@@ -16,7 +16,7 @@ function fixture(t: TestContext) {
       await state.wait
       return { id, location, parentID: id === "child" ? "root" : undefined, time: { archived: state.archived } }
     } },
-    storage: { get: async () => state.enabled },
+    storage: { get: async () => state.enabled, remove: async () => { state.enabled = false } },
   } as unknown as Plugin.Context
   const sent: AbortSignal[] = []
   const provider: Provider = { ready: true, async send(_, signal) {
@@ -24,7 +24,8 @@ function fixture(t: TestContext) {
     return { ok: true }
   } }
   const notifications = createNotifications(ctx, parseConfig({}), provider)
-  return { ...notifications, state, provider, sent,
+  t.after(notifications.dispose)
+  return { ...notifications, ctx, state, provider, sent,
     async tick(ms: number) { await setImmediate(); t.mock.timers.tick(ms); await setImmediate() },
   }
 }
@@ -79,10 +80,12 @@ test("cancel unresolved ancestor, cancel during final lookup, dispose during loo
 
 test("abort delivery waiting for a slot and continue after delivery exception", async (t) => {
   const h = fixture(t)
+  const warn = t.mock.method(console, "warn", () => {})
   const delivered = h.provider.send
   h.provider.send = async () => { throw Error("private") }
   h.schedule("failed", "root", "a")
   await h.tick(0)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [["Session Push: notification delivery failed"]])
   h.provider.send = async (input, signal) => {
     await delivered(input, signal)
     return new Promise(resolve => signal!.onabort = () => resolve({ ok: false, reason: "cancelled" }))
@@ -96,6 +99,58 @@ test("abort delivery waiting for a slot and continue after delivery exception", 
   await h.tick(0)
   h.dispose()
   assert.equal(h.sent[1].aborted, true)
+  await h.tick(0)
+  assert.equal(warn.mock.callCount(), 1)
+})
+
+test("provider failures warn once per minute without exposing payloads or reporting cancellation", async (t) => {
+  const h = fixture(t)
+  const warn = t.mock.method(console, "warn", () => {})
+  for (const reason of ["cancelled", "api", "network", "timeout"] as const) {
+    h.provider.send = async () => ({ ok: false, reason })
+    h.schedule("failed", "root", reason)
+    await h.tick(0)
+    if (reason === "cancelled") assert.equal(warn.mock.callCount(), 0)
+  }
+  assert.equal(warn.mock.callCount(), 1)
+  await h.tick(60_000)
+  h.schedule("failed", "root", "later")
+  await h.tick(0)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ["Session Push: notification delivery failed"], ["Session Push: notification delivery failed"],
+  ])
+})
+
+test("disable through a sibling workspace aborts a blocked child notification", async (t) => {
+  const h = fixture(t)
+  const sibling = createNotifications({
+    ...h.ctx, location: { ...h.ctx.location, workspaceID: "other" },
+  } as Plugin.Context, parseConfig({}), h.provider)
+  t.after(sibling.dispose)
+  h.provider.send = async (_, signal) => {
+    h.sent.push(signal!)
+    return new Promise(resolve => signal!.onabort = () => resolve({ ok: false, reason: "cancelled" }))
+  }
+  h.schedule("question", "child", "blocked")
+  await h.tick(2000)
+  assert.equal(h.sent[0]?.aborted, false)
+  assert.equal(await sibling.sessions.control("root", "off"), "off")
+  assert.equal(h.sent[0].aborted, true)
+})
+
+test("pending request stays deduplicated after recent history rolls over", async (t) => {
+  const h = fixture(t)
+  h.schedule("permission", "child", "first")
+  await h.tick(0)
+  h.state.enabled = false
+  for (let batch = 0; batch < 11; batch++) {
+    for (let i = 0; i < 100; i++) h.schedule("failed", "other", `${batch}:${i}`)
+    await h.tick(0)
+  }
+  h.state.enabled = true
+  h.schedule("permission", "child", "first")
+  await h.tick(2000)
+  assert.equal(h.sent.length, 1)
 })
 
 test("unsubscribed sessions release capacity before the delay elapses", async (t) => {
