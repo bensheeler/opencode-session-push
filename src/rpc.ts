@@ -15,7 +15,7 @@ export const rpc = {
       output: {
         type: "object", additionalProperties: false, required: ["state", "ready"],
         properties: {
-          state: { type: "string", enum: ["on", "off", "child", "error"] },
+          state: { type: "string", enum: ["on", "off", "child", "error", "unavailable"] },
           ready: { type: "boolean" },
         },
       },

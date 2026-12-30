@@ -4,6 +4,8 @@ import type { Action } from "./rpc.ts"
 // Storage is shared by location instances. Order even the session lookups so a
 // delayed enable can't overtake a later disable, archive or delete.
 const pending = new Map<string, Promise<void>>()
+// If both cleanup writes fail, never trust the stale value in this process.
+const invalidated = new Set<string>()
 
 async function ordered<T>(id: string, run: () => Promise<T>): Promise<T> {
   const result = (pending.get(id) ?? Promise.resolve()).then(run)
@@ -18,10 +20,19 @@ async function ordered<T>(id: string, run: () => Promise<T>): Promise<T> {
 
 export function createSessions(ctx: Plugin.Context, cancel?: (id: string) => void) {
   const key = (id: string) => `enabled:${id}`
-  const read = async (id: string) => await ctx.storage.get(key(id)) === true
-  function clear(id: string) {
+  // Public session locations omit workspaceID. Bind the preference to the
+  // enabling RPC's workspace, with a distinct marker for no workspace.
+  const owner = ctx.location?.workspaceID ?? true
+  const read = async (id: string) => !invalidated.has(id) && await ctx.storage.get(key(id)) === owner
+  async function clear(id: string) {
     cancel?.(id)
-    return ctx.storage.remove(key(id))
+    try {
+      await ctx.storage.remove(key(id))
+    } catch {
+      invalidated.add(id)
+      await ctx.storage.set(key(id), false)
+    }
+    invalidated.delete(id)
   }
   return {
     enabled: (id: string) => ordered(id, () => read(id)),
@@ -36,8 +47,14 @@ export function createSessions(ctx: Plugin.Context, cancel?: (id: string) => voi
           return "error"
         }
         if (action === "status") return await read(sessionID) ? "on" : "off"
-        if (action === "on") await ctx.storage.set(key(sessionID), true)
-        else await clear(sessionID)
+        if (action === "off") await clear(sessionID)
+        else if (!await read(sessionID)) {
+          await ctx.storage.set(key(sessionID), owner)
+          invalidated.delete(sessionID)
+          // Drop work received before this transition, including jobs whose
+          // ancestor or preference lookup is still in progress.
+          cancel?.(sessionID)
+        }
         return action
       })
     },

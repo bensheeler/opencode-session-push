@@ -11,23 +11,32 @@ export default {
     const provider = createPushover()
     const { ready } = provider
     const push = createNotifications(ctx, parseConfig(ctx.options), provider)
+    const controller = new AbortController()
     const registration = await ctx.rpc.register(rpc, {
       async control(input) {
         if (!validCommand(input)) return { state: "error", ready }
+        if (controller.signal.aborted && input.action !== "off") return { state: "unavailable", ready: false }
         try {
-          return { state: await push.sessions.control(input.sessionID, input.action), ready }
+          const state = await push.sessions.control(input.sessionID, input.action)
+          if (controller.signal.aborted && input.action !== "off") return { state: "unavailable", ready: false }
+          return { state, ready }
         } catch {
           return { state: "error", ready }
         }
       },
     })
-    const controller = new AbortController()
-    const watching = watch(ctx, push, controller.signal).catch(() => {
-      if (!controller.signal.aborted) console.warn("Session Push: session subscription stopped")
-    })
-    return async () => {
+    function stop() {
       controller.abort()
       push.dispose()
+    }
+    function ended() {
+      if (controller.signal.aborted) return
+      stop()
+      console.warn("Session Push: session subscription stopped")
+    }
+    const watching = watch(ctx, push, controller.signal).then(ended, ended)
+    return async () => {
+      stop()
       await Promise.all([watching, registration.dispose()])
     }
   },

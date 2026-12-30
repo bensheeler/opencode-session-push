@@ -17,7 +17,7 @@ function store() {
   }
 }
 
-async function host(storage = store()) {
+async function host(storage = store(), workspaceID?: string) {
   let control: ((input: unknown) => Promise<unknown>) | undefined
   let signal: AbortSignal | undefined
   let emit!: (event: unknown) => void
@@ -31,7 +31,7 @@ async function host(storage = store()) {
     },
   }
   const cleanup = await server.setup({
-    options: {}, storage, location, session,
+    options: {}, storage, location: { ...location, workspaceID }, session,
     rpc: {
       async register(definition: { id: string }, handlers: { control: typeof control }) {
         assert.equal(definition.id, "opencode-session-push")
@@ -71,6 +71,52 @@ async function host(storage = store()) {
 const off = { state: "off", ready: false }
 const on = { state: "on", ready: false }
 const error = { state: "error", ready: false }
+
+test("workspace ownership persists across reloads and distinguishes the default workspace", async () => {
+  const storage = store()
+  const owner = await host(storage, "workspace")
+  await owner.command("on")
+  await owner.close()
+  for (const workspace of [undefined, "sibling", "workspace"]) {
+    const h = await host(storage, workspace)
+    assert.deepEqual(await h.command("status"), workspace === "workspace" ? on : off)
+    await h.close()
+  }
+})
+
+test("a failed archive removal cannot preserve opt-in across restoration", async () => {
+  const h = await host()
+  await h.command("on")
+  const remove = h.storage.remove
+  h.storage.remove = async () => {
+    h.storage.remove = remove
+    throw Error("private")
+  }
+  await h.event("session.archived")
+  assert.deepEqual(await h.command("status"), off)
+  await h.event("session.unarchived")
+  await h.close()
+  const next = await host(h.storage)
+  assert.deepEqual(await next.command("status"), off)
+  await next.close()
+})
+
+test("failed lifecycle writes block stale preferences until a fresh ordered opt-in", async t => {
+  const h = await host()
+  const warn = t.mock.method(console, "warn", () => {})
+  await h.command("on")
+  const { remove, set } = h.storage
+  h.storage.remove = h.storage.set = async () => { throw Error("private") }
+  await h.event("session.archived")
+  await h.event("session.unarchived")
+  assert.deepEqual(await h.command("status"), off)
+  assert.doesNotMatch(JSON.stringify(warn.mock.calls.map(c => c.arguments)), /private/)
+  h.storage.remove = remove
+  h.storage.set = set
+  assert.deepEqual(await h.command("on"), on)
+  assert.deepEqual(await h.command("status"), on)
+  await h.close()
+})
 
 test("off by default; commands persist per session without credentials or a connected UI", async () => {
   const h = await host()
@@ -184,6 +230,9 @@ test("manual and lifecycle disable cancel pending work for that ID", async () =>
       ({ id: sessionID, location: { directory: "/fixture" }, time: {} }) },
   } as unknown as Parameters<typeof server.setup>[0], (id) => cancelled.push(id))
   await sessions.control("ses_a", "on")
+  await sessions.control("ses_a", "on")
+  assert.deepEqual(cancelled, ["ses_a"])
+  cancelled.length = 0
   assert.equal(await sessions.enabled("ses_a"), true)
   await sessions.control("ses_a", "off")
   await sessions.disable("ses_b")

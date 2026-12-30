@@ -48,7 +48,7 @@ export async function watch(ctx: Plugin.Context, push: ReturnType<typeof createN
   for await (const event of ctx.event.subscribe({
     signal,
     types: [
-      "session.archived", "session.deleted", "permission.asked", "permission.replied",
+      "session.archived", "session.unarchived", "session.deleted", "permission.asked", "permission.replied",
       "form.created", "form.replied", "form.cancelled", "session.execution.started",
       "session.inbox.delivered", "session.step.started", "session.execution.succeeded", "session.execution.failed",
       "session.execution.interrupted",
@@ -58,6 +58,7 @@ export async function watch(ctx: Plugin.Context, push: ReturnType<typeof createN
     const local = event.location && owns(event.location)
     switch (event.type) {
       case "session.archived":
+      case "session.unarchived":
       case "session.deleted": {
         const { sessionID } = event.data
         turns.delete(sessionID)

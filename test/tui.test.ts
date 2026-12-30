@@ -10,10 +10,12 @@ function host() {
     parentID: undefined as string | undefined,
     location: { directory: "/fixture" } as { directory: string } | undefined,
     result: { state: "on", ready: false } as unknown,
+    current: undefined as { directory: string, workspaceID: string } | undefined,
   }
   type Command = { slash: { name: string, arguments: boolean }, run(input?: string): Promise<void> }
   let command: Command | undefined
   tui.setup({
+    get location() { return data.current },
     keymap: { layer(factory: () => { commands: Command[] }) {
       command = factory().commands.find((c) => c.slash.name === "notify")
     } },
@@ -34,6 +36,17 @@ function host() {
   assert.ok(command?.slash.arguments, "always register /notify with arguments")
   return { data, calls, messages, run: command.run }
 }
+
+test("retain the matching workspace for directory-only sessions and explain unavailable subscriptions", async () => {
+  const h = host()
+  h.data.route = { type: "session", sessionID: "ses_a" }
+  h.data.current = { directory: "/fixture", workspaceID: "workspace" }
+  h.data.result = { state: "unavailable", ready: false }
+  await h.run("status")
+  assert.match(h.messages[0], /unavailable.*\/reload/i)
+  assert.deepEqual(h.calls[0], ["opencode-session-push", { sessionID: "ses_a", action: "status" },
+    { location: h.data.current }])
+})
 
 test("consume commands outside sessions, invalid arguments and missing locations locally", async () => {
   const h = host()

@@ -14,9 +14,14 @@ function fixture(t: TestContext) {
     location,
     session: { async get({ sessionID: id }: { sessionID: string }) {
       await state.wait
-      return { id, location, parentID: id === "child" ? "root" : undefined, time: { archived: state.archived } }
+      return { id, location, parentID: id === "leaf" ? "child" : id === "child" ? "root" : undefined,
+        time: { archived: state.archived } }
     } },
-    storage: { get: async () => state.enabled, remove: async () => { state.enabled = false } },
+    storage: {
+      get: async () => state.enabled,
+      set: async (_: string, value: boolean) => { state.enabled = value },
+      remove: async () => { state.enabled = false },
+    },
   } as unknown as Plugin.Context
   const sent: AbortSignal[] = []
   const provider: Provider = { ready: true, async send(_, signal) {
@@ -29,6 +34,42 @@ function fixture(t: TestContext) {
     async tick(ms: number) { await setImmediate(); t.mock.timers.tick(ms); await setImmediate() },
   }
 }
+
+for (const [kind, origin] of [["failed", "root"], ["question", "leaf"]] as const) {
+  test(`enabling during unresolved ${kind} lookup cannot authorize old work; repeated enable preserves new work`, async t => {
+    const h = fixture(t)
+    h.state.enabled = false
+    for (const id of ["old", "new"]) {
+      let release!: () => void
+      h.state.wait = new Promise(resolve => { release = resolve })
+      h.schedule(kind, origin, id)
+      h.state.wait = Promise.resolve()
+      assert.equal(await h.sessions.control("root", "on"), "on")
+      release()
+      await h.tick(2000)
+      assert.equal(h.sent.length, id === "old" ? 0 : 1)
+    }
+  })
+}
+
+test("events received during an unfinished enable write remain off", async t => {
+  const h = fixture(t)
+  h.state.enabled = false
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const set = h.ctx.storage.set
+  t.mock.method(h.ctx.storage, "set", async (key: string, value: boolean) => {
+    await wait
+    await set(key, value)
+  })
+  const enabling = h.sessions.control("root", "on")
+  await h.tick(0)
+  h.schedule("failed", "root", "old")
+  release()
+  await enabling
+  await h.tick(0)
+  assert.equal(h.sent.length, 0)
+})
 
 test("requires opt-in both at event time and dispatch, including fresh archive check", async (t) => {
   const h = fixture(t)

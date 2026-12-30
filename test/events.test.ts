@@ -11,7 +11,7 @@ const question = { form: { id: "form_a", sessionID: leaf, title: "private",
   metadata: { kind: "question" }, fields: [{ label: "private" }] } }
 const ask = { sessionID: child, id: "per_a", permission: "bash", metadata: { command: "private" } }
 
-async function host(t: TestContext, options = {}, workspaceID?: string) {
+async function host(t: TestContext, options = {}, workspaceID?: string, values = new Map()) {
   if (!workspaceID) t.mock.timers.enable({ apis: ["setTimeout"] })
   process.env.PUSHOVER_APP_TOKEN = process.env.PUSHOVER_USER_KEY = "fixture"
   const sent: Record<string, string>[] = []
@@ -20,7 +20,6 @@ async function host(t: TestContext, options = {}, workspaceID?: string) {
     sent.push(payload)
     return Response.json({ status: 1 })
   })
-  const values = new Map()
   const session = {
     async get({ sessionID: id }: { sessionID: string }) {
       return { id, location, time: {}, title: id === root ? "Root" : "private",
@@ -46,6 +45,8 @@ async function host(t: TestContext, options = {}, workspaceID?: string) {
         const event = await new Promise<{ type: string }>((resolve) => {
           emit = value => resolve(value as { type: string })
         })
+        if (event?.type === "end") return
+        if (event?.type === "reject") throw Error("private")
         if (event && types.includes(event.type)) yield event
       }
     } },
@@ -57,13 +58,58 @@ async function host(t: TestContext, options = {}, workspaceID?: string) {
       durable: type.startsWith("session.") ? { seq: n, version: 1, aggregateID: root } : undefined })
     await setImmediate()
   }
-  return { event, sent, session, values,
+  return { event, sent, session, values, close,
     turn: (name: string, sessionID = root) => event(`session.execution.${name}`, { sessionID, error: "private" }),
     step: () => event("session.step.started", { sessionID: root, assistantMessageID: "msg_a" }, location),
     command: (action: string) => control({ sessionID: root, action }),
     async tick(ms: number) { t.mock.timers.tick(ms); await setImmediate() },
   }
 }
+
+test("a late workspace cannot inherit the departed owner's opt-in or disclose its title", async t => {
+  const owner = await host(t, { includeSessionTitle: false })
+  await owner.command("on")
+  await owner.step()
+  const late = await host(t, {}, "late", owner.values)
+  await owner.close()
+  await late.turn("failed")
+  await late.event("form.created", question)
+  await late.event("permission.asked", ask)
+  await late.tick(2000)
+  assert.deepEqual(late.sent, [])
+})
+
+for (const end of ["end", "reject"]) {
+  test(`unexpected subscription ${end} retires pending work and leaves manual off available`, async t => {
+    const warn = t.mock.method(console, "warn", () => {})
+    const h = await host(t)
+    await h.command("on")
+    await h.event("form.created", question)
+    await h.tick(1999)
+    await h.event(end)
+    await h.tick(1)
+    assert.deepEqual(h.sent, [])
+    assert.deepEqual(warn.mock.calls.map(call => call.arguments), [["Session Push: session subscription stopped"]])
+    for (const action of ["status", "on"]) {
+      assert.deepEqual(await h.command(action), { state: "unavailable", ready: false })
+    }
+    assert.deepEqual(await h.command("off"), { state: "off", ready: true })
+    assert.equal(h.values.size, 0)
+  })
+}
+
+test("restoration invalidates the previous preference even if the archive was missed", async t => {
+  const h = await host(t)
+  await h.command("on")
+  await h.event("session.unarchived")
+  await h.turn("failed")
+  assert.deepEqual(h.sent, [])
+  assert.deepEqual(await h.command("status"), { state: "off", ready: true })
+  await h.command("on")
+  await h.turn("started")
+  await h.turn("failed")
+  assert.equal(h.sent.length, 1)
+})
 
 test("nested requests use only root title and generic bodies, once at 2000 ms", async (t) => {
   const h = await host(t)

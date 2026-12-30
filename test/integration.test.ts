@@ -39,7 +39,9 @@ test("packed /notify routes overlapping locations through shared storage to HTTP
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const posts: unknown[] = []
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
-    posts.push([url, init.method, Object.fromEntries(init.body as URLSearchParams)])
+    const attempt: unknown[] = [url]
+    posts.push(attempt)
+    attempt.push(init.method, Object.fromEntries(init.body as URLSearchParams))
     return Response.json({ status: 1 })
   })
   const { server, tui }: { server: typeof Server, tui: typeof Tui } = await import(consumer.href)
@@ -62,7 +64,7 @@ test("packed /notify routes overlapping locations through shared storage to HTTP
         return { async dispose() { controls.delete(key) } }
       } },
       event: { async *subscribe({ types, signal }: { types: string[], signal: AbortSignal }) {
-        for await (const [event] of on(bus, "event", { signal })) {
+        for await (const [event] of on(bus, "event", { signal, close: ["stop"] })) {
           if (types.includes(event.type)) yield event
         }
       } },
@@ -156,4 +158,13 @@ test("packed /notify routes overlapping locations through shared storage to HTTP
   assert.match(await notify("ses_a", "status"), /off.*ready/)
   assert.match(await notify("ses_b", "status"), /on.*ready/)
   assert.deepEqual(posts, [permission, completed, post("OpenCode", "Question waiting", "0")])
+
+  t.mock.method(console, "warn", () => {})
+  await question("pending")
+  bus.emit("stop")
+  await setImmediate()
+  await tick(2000)
+  assert.equal(posts.length, 3)
+  assert.match(await notify("ses_b", "status"), /unavailable.*\/reload/i)
+  assert.match(await notify("ses_b", "off"), /off/i)
 })

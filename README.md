@@ -89,7 +89,8 @@ alerts. After unarchiving, run `/notify` again.
 Omitted options use the defaults. Set any event to `off`, `normal` (Pushover
 priority 0) or `high` (1, bypasses quiet hours). A nested agent’s permission
 requests and questions follow the root session’s setting. Only root turn
-outcomes count. Tool results, retries and manual interruptions stay silent.
+outcomes count. A running direct child can suppress its parent’s completion
+alert. Tool results, retries and manual interruptions stay silent.
 There’s no activity or terminal focus detection.
 
 ## Troubleshooting
