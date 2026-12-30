@@ -1,6 +1,8 @@
 {
   "name": "opencode-session-push",
   "version": "0.1.0",
+  "description": "Opt in to Pushover alerts for individual OpenCode V2 sessions from the terminal.",
+  "keywords": ["opencode", "opencode-plugin", "pushover", "notifications"],
   "license": "MIT",
   "type": "module",
   "exports": {
