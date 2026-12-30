@@ -29,11 +29,12 @@ export function createSessions(ctx: Plugin.Context, cancel?: (id: string) => voi
     control(sessionID: string, action: Action): Promise<"on" | "off" | "child" | "error"> {
       return ordered(sessionID, async () => {
         const session = await ctx.session.get({ sessionID })
-        if (session.id !== sessionID || !session.location?.directory ||
+        if (session.id !== sessionID) return "error"
+        if (session.parentID !== undefined) return "child"
+        if (!session.location?.directory ||
             session.location.directory !== ctx.location.directory || session.time.archived !== undefined) {
           return "error"
         }
-        if (session.parentID !== undefined) return "child"
         if (action === "status") return await read(sessionID) ? "on" : "off"
         if (action === "on") await ctx.storage.set(key(sessionID), true)
         else await clear(sessionID)

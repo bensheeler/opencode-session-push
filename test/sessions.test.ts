@@ -24,7 +24,9 @@ async function host(storage = store()) {
   let disposed = false
   const location = { directory: "/fixture" }
   const session = {
-    async get({ sessionID }: { sessionID: string }) {
+    async get({ sessionID }: { sessionID: string }): Promise<{
+      id: string, parentID?: string, location?: typeof location, time: { archived?: number }
+    }> {
       return { id: sessionID, location, time: {} }
     },
   }
@@ -96,6 +98,32 @@ test("locationless archive and deletion forget only the affected session", async
   await h.close()
 })
 
+test("control rejects malformed IDs before looking up a session", async () => {
+  const h = await host()
+  let lookups = 0
+  const get = h.session.get
+  h.session.get = (input) => {
+    lookups++
+    return get(input)
+  }
+  for (const sessionID of [null, 1, "", "ses", "other", "ses_a/b", "ses_a ", "ses_a\nses_b"]) {
+    assert.deepEqual(await h.call({ action: "on", sessionID }), error)
+  }
+  assert.equal(lookups, 0)
+  assert.equal(h.storage.values.size, 0)
+  await h.close()
+})
+
+test("child hint requires a matching ID but no location or preference change", async () => {
+  const h = await host()
+  const child = { id: "ses_child", parentID: "ses_root", time: {} }
+  h.session.get = async () => child
+  assert.deepEqual(await h.command("on", "ses_child"), { state: "child", ready: false })
+  assert.deepEqual(await h.command("on", "ses_other"), error)
+  assert.equal(h.storage.values.size, 0)
+  await h.close()
+})
+
 test("invalid, child, archived, mismatched and unknown sessions cannot change preferences", async () => {
   const h = await host()
   for (const input of [null, {}, { action: "on", sessionID: "" }, { action: "toggle", sessionID: "ses_a" },
@@ -107,7 +135,7 @@ test("invalid, child, archived, mismatched and unknown sessions cannot change pr
   assert.deepEqual(await h.command("on"), { state: "child", ready: false })
   for (const patch of [{ time: { archived: 1 } }, { id: "ses_b" }, { location: { directory: "/other" } },
     { location: undefined }]) {
-    h.session.get = async () => ({ ...root, ...patch } as typeof root)
+    h.session.get = async () => ({ ...root, ...patch })
     assert.deepEqual(await h.command("on"), error)
   }
   assert.equal(h.storage.values.size, 0)

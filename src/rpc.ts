@@ -7,7 +7,8 @@ export const rpc = {
       input: {
         type: "object", additionalProperties: false, required: ["sessionID", "action"],
         properties: {
-          sessionID: { type: "string", pattern: "^ses[A-Za-z0-9_-]+$" },
+          // OpenCode 2.6.7 rejects schema patterns; validCommand checks the ID.
+          sessionID: { type: "string" },
           action: { type: "string", enum: ["on", "off", "status"] },
         },
       },
