@@ -90,18 +90,94 @@ test("aborts stalled requests within five seconds", async (t) => {
   assert.deepEqual(await pending, { ok: false, reason: "timeout" })
 })
 
-test("two concurrent requests across providers; excess is dropped and slots recover", async () => {
-  let calls = 0
-  const send = async () => {
-    calls++
-    return Response.json({ status: 1 })
+function controlledFetch() {
+  const starts: string[] = []
+  const finish: (() => void)[] = []
+  const request: typeof fetch = (_, init) => new Promise<Response>((resolve, reject) => {
+    starts.push((init?.body as URLSearchParams).get("title")!)
+    finish.push(() => resolve(Response.json({ status: 1 })))
+    init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))
+  })
+  return { request, starts, finish }
+}
+
+test("a free slot admits the oldest waiting send across projects", async () => {
+  const { request, starts, finish } = controlledFetch()
+  const first = createPushover(env, request)
+  const second = createPushover(env, request)
+  const a = first.send(notice)
+  const b = first.send(notice)
+  const c = second.send({ ...notice, title: "third", priority: "high" })
+  const d = first.send({ ...notice, title: "fourth" })
+  assert.equal(starts.length, 2)
+  finish[1]()
+  await b
+  assert.deepEqual(starts.slice(2), ["third"])
+  finish[0]()
+  await a
+  assert.deepEqual(starts.slice(2), ["third", "fourth"])
+  finish[2]()
+  finish[3]()
+  assert.deepEqual(await Promise.all([c, d]), [{ ok: true }, { ok: true }])
+})
+
+test("waiting and fetching share one deadline; expired waiters never start", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+  const { request, starts, finish } = controlledFetch()
+  const provider = createPushover(env, request)
+  const a = provider.send(notice)
+  const b = provider.send(notice)
+  const c = provider.send({ ...notice, title: "third" })
+  const d = provider.send({ ...notice, title: "expired" })
+  t.mock.timers.tick(4000)
+  finish[0]()
+  await a
+  t.mock.timers.tick(1000)
+  const timeout = { ok: false, reason: "timeout" }
+  assert.deepEqual(await Promise.all([b, c, d]), [timeout, timeout, timeout])
+  assert.deepEqual(starts.slice(2), ["third"])
+  const recovered = [provider.send(notice), provider.send(notice)]
+  assert.equal(starts.length, 5)
+  finish[3]()
+  finish[4]()
+  await Promise.all(recovered)
+})
+
+test("only a full waiting queue returns busy; cancellation frees queue space", async () => {
+  const { request, starts, finish } = controlledFetch()
+  const provider = createPushover(env, request)
+  const active = [provider.send(notice), provider.send(notice)]
+  const controller = new AbortController()
+  const waiting = Array.from({ length: 32 }, () => provider.send(notice, controller.signal))
+  assert.deepEqual(await provider.send(notice), { ok: false, reason: "busy" })
+  controller.abort()
+  const next = provider.send(notice)
+  finish[0]()
+  finish[1]()
+  await Promise.all(active)
+  assert.equal(starts.length, 3)
+  finish[2]()
+  assert.deepEqual(await next, { ok: true })
+  for (const result of await Promise.all(waiting)) {
+    assert.deepEqual(result, { ok: false, reason: "cancelled" })
   }
-  const first = createPushover(env, send)
-  const second = createPushover(env, send)
-  const pending = [first.send(notice), first.send(notice)]
-  const excess = second.send(notice)
-  assert.deepEqual(await Promise.all(pending), [{ ok: true }, { ok: true }])
-  assert.deepEqual(await excess, { ok: false, reason: "busy" })
-  assert.equal(calls, 2)
-  assert.deepEqual(await second.send(notice), { ok: true })
+})
+
+test("caller cancellation skips queued and pre-aborted sends and releases active slots", async () => {
+  const { request, starts, finish } = controlledFetch()
+  const provider = createPushover(env, request)
+  const controller = new AbortController()
+  const a = provider.send(notice, controller.signal)
+  const b = provider.send(notice)
+  const c = provider.send({ ...notice, title: "cancelled" }, controller.signal)
+  const d = provider.send({ ...notice, title: "next" })
+  controller.abort("private")
+  const cancelled = { ok: false, reason: "cancelled" }
+  assert.deepEqual(await c, cancelled)
+  assert.deepEqual(await a, cancelled)
+  assert.deepEqual(await provider.send(notice, controller.signal), cancelled)
+  assert.deepEqual(starts.slice(2), ["next"])
+  finish[1]()
+  finish[2]()
+  await Promise.all([b, d])
 })
