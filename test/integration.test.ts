@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
-import { writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
+import { home } from "./home.ts"
 import { pathToFileURL } from "node:url"
 import { on, EventEmitter } from "node:events"
 import { test } from "node:test"
@@ -34,8 +35,6 @@ test("packed /notify routes overlapping locations through shared storage to HTTP
     export { default as server } from "opencode-session-push"
     export { default as tui } from "opencode-session-push/tui"
   `)
-  delete process.env.PUSHOVER_APP_TOKEN
-  delete process.env.PUSHOVER_USER_KEY
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const posts: unknown[] = []
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -114,9 +113,14 @@ test("packed /notify routes overlapping locations through shared storage to HTTP
     await tick(5000)
     assert.deepEqual(posts, [])
   }
-  process.env.PUSHOVER_APP_TOKEN = "fixture-app"
-  process.env.PUSHOVER_USER_KEY = "fixture-user"
+  const dir = `${home}/.config/opencode-session-push`
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileSync(`${dir}/credentials.json`, JSON.stringify({
+    PUSHOVER_APP_TOKEN: "fixture-app", PUSHOVER_USER_KEY: "fixture-user",
+  }), { mode: 0o600 })
+  process.env.PUSHOVER_APP_TOKEN = "partial"
   await using first = await start(a)
+  process.env.PUSHOVER_USER_KEY = "environment-user"
   await using second = await start(b)
   assert.match(await notify("ses_a", "status"), /on.*ready/)
   assert.match(await notify("ses_b", "status"), /off.*ready/)
@@ -137,7 +141,9 @@ test("packed /notify routes overlapping locations through shared storage to HTTP
   await tick(1000)
   const post = (title: string, message: string, priority: string) =>
     ["https://api.pushover.net/1/messages.json", "POST",
-      { token: "fixture-app", user: "fixture-user", title, message, priority }]
+      { ...(title === "OpenCode"
+        ? { token: "partial", user: "environment-user" }
+        : { token: "fixture-app", user: "fixture-user" }), title, message, priority }]
   const permission = post("OpenCode", "Permission required", "1")
   assert.deepEqual(posts, [permission])
 

@@ -2,9 +2,7 @@ import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
 import { test } from "node:test"
 
-// Node's test runner isolates this file in its own process.
-delete process.env.PUSHOVER_APP_TOKEN
-delete process.env.PUSHOVER_USER_KEY
+import "./home.ts"
 
 for (const [specifier, id] of [
   ["opencode-session-push", "opencode-session-push"],

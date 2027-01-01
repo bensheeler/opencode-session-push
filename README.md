@@ -9,13 +9,15 @@ Tested with OpenCode V2.6.7.
 
 Version 0.1.0 is unpublished. Choose one local package directory:
 
-- **Source checkout:** From the repository root with Node 24 and npm, run:
+- **Source checkout:** With Bash, Node 24 and npm, run the setup script from
+  any directory (adjust the path for your checkout):
   ```sh
-  npm ci --ignore-scripts
-  npm run build
-  pwd
+  ~/code/opencode-session-push/scripts/setup.sh
   ```
-  Use the checkout root printed by `pwd`, keeping `dist/` in place.
+  It installs locked dependencies, builds `dist/` and prompts in your terminal
+  with input hidden only if the credential file is missing. Use the absolute
+  checkout root as the package directory. To update, run `git pull --ff-only`
+  in the checkout and rerun setup. Existing credentials are never overwritten.
 - **Built npm tarball:** In a fresh directory, extract a trusted package:
   ```sh
   tar -xzf opencode-session-push-0.1.0.tgz
@@ -47,17 +49,27 @@ This example hides titles and skips successful turns:
 **After publication only:** If this version is released on npm, replace the
 path with `opencode-session-push@0.1.0`.
 
+Run `/reload` in OpenCode after setup or updates, then check `/notify status`.
+
 ## Connect Pushover
 
 Sign in to Pushover on a receiving device, get your user key from the dashboard
-and [register an application](https://pushover.net/apps/build). Use a secret
-manager to supply these environment variables when the **OpenCode server** starts:
+and [register an application](https://pushover.net/apps/build). Setup stores
+these two strings as JSON in `~/.config/opencode-session-push/credentials.json`
+on the **OpenCode server**:
 
 - `PUSHOVER_APP_TOKEN` — the application’s API token
 - `PUSHOVER_USER_KEY` — your user key
 
-Keep both out of config files, shell history, logs and source control. Other
-plugins and subprocesses may inherit them. Use only trusted projects and plugins.
+The file is plaintext. Keep it private (0600) in its own directory (0700),
+both owned by your account. `~/.config` must also belong to you and disallow
+group and other writes. Symlinks at these paths are rejected. To rotate keys,
+remove the old file and rerun setup.
+
+Alternatively, supply both names as environment variables via a secret manager.
+A complete environment pair wins; an incomplete pair is ignored. Keep secrets
+out of OpenCode config, shell history, logs and source control. Other plugins
+and subprocesses may inherit variables or read your files. Use trusted code.
 
 **Titles are included by default.** A notification such as
 `OpenCode · Refactor checkout` / `Permission required` can expose sensitive
@@ -97,8 +109,8 @@ There’s no activity or terminal focus detection.
 
 - **Missing command?** Check the package directory contains `package.json` and
   built `dist/` files. Check option names and values, then try `/reload`.
-- **Pushover not configured?** A new terminal or config reload won’t update an
-  existing server’s environment. Ensure the server starts with both secrets.
+- **Pushover not configured?** Check the file and permissions above and run
+  `/reload`. For environment changes, restart the server with both variables.
   “Pushover ready” only confirms both are present. It doesn’t test delivery.
 - **Missing alert?** Check `/notify status`, event overrides, device settings
   and server access to `api.pushover.net`. Look for `Session Push:` in server
@@ -113,11 +125,12 @@ on reload or shutdown.
 
 ## Contributing
 
-Start with the source build above. Add a failing test for behavior changes,
-use synthetic sessions and mock delivery. From the repository root with `tar`
+Add a failing test for behavior changes, use synthetic sessions and mock
+delivery. From the repository root with Node 24, npm, Bash, Python 3 and `tar`
 on your path, run:
 
 ```sh
+npm ci --ignore-scripts
 npm test
 npm run typecheck
 npm run build

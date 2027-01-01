@@ -4,8 +4,8 @@ import { setImmediate } from "node:timers/promises"
 import server from "../src/index.ts"
 import { createSessions } from "../src/sessions.ts"
 
-delete process.env.PUSHOVER_APP_TOKEN
-delete process.env.PUSHOVER_USER_KEY
+import { home } from "./home.ts"
+import { chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs"
 
 function store() {
   const values = new Map<string, unknown>()
@@ -71,6 +71,35 @@ async function host(storage = store(), workspaceID?: string) {
 const off = { state: "off", ready: false }
 const on = { state: "on", ready: false }
 const error = { state: "error", ready: false }
+
+test("only a private regular credential file with a complete pair enables readiness", async t => {
+  const dir = `${home}/.config/opencode-session-push`
+  const file = `${dir}/credentials.json`
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  t.after(() => { delete process.env.PUSHOVER_APP_TOKEN })
+  process.env.PUSHOVER_APP_TOKEN = "partial"
+  async function check(ready: boolean) {
+    const plugin = await host()
+    assert.deepEqual(await plugin.command("status"), { state: "off", ready })
+    await plugin.close()
+  }
+  for (const text of ["{", "null", '{"PUSHOVER_USER_KEY":"fake"}',
+    '{"PUSHOVER_APP_TOKEN":42,"PUSHOVER_USER_KEY":"fake"}']) {
+    writeFileSync(file, text, { mode: 0o600 })
+    await check(false)
+  }
+  writeFileSync(file, JSON.stringify({ PUSHOVER_APP_TOKEN: "fake", PUSHOVER_USER_KEY: "fake" }))
+  await check(true)
+  chmodSync(file, 0o644)
+  await check(false)
+  chmodSync(file, 0o600)
+  chmodSync(dir, 0o755)
+  await check(false)
+  chmodSync(dir, 0o700)
+  renameSync(file, `${file}.saved`)
+  symlinkSync(`${file}.saved`, file)
+  await check(false)
+})
 
 test("workspace ownership persists across reloads and distinguishes the default workspace", async () => {
   const storage = store()

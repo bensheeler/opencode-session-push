@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import { parseConfig } from "./config.ts"
+import { credentials } from "./credentials.ts"
 import { createPushover } from "./providers/pushover.ts"
 import { rpc, validCommand } from "./rpc.ts"
 import { watch } from "./events.ts"
@@ -8,7 +9,7 @@ import { createNotifications } from "./notifications.ts"
 export default {
   id: "opencode-session-push",
   async setup(ctx) {
-    const provider = createPushover()
+    const provider = createPushover(credentials())
     const { ready } = provider
     const push = createNotifications(ctx, parseConfig(ctx.options), provider)
     const controller = new AbortController()
